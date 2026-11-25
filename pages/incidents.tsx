@@ -1,8 +1,6 @@
-import Head from 'next/head'
 
-import { Inter } from 'next/font/google'
 import { MaintenanceConfig, MonitorTarget } from '@/types/config'
-import { maintenances, pageConfig } from '@/uptime.config'
+import { maintenances, pageConfig } from '@/panel.config'
 import Header from '@/components/Header'
 import { Box, Button, Center, Container, Group, Select } from '@mantine/core'
 import Footer from '@/components/Footer'
@@ -11,8 +9,6 @@ import MaintenanceAlert from '@/components/MaintenanceAlert'
 import NoIncidentsAlert from '@/components/NoIncidents'
 import { useTranslation } from 'react-i18next'
 
-export const runtime = 'experimental-edge'
-const inter = Inter({ subsets: ['latin'] })
 
 function getSelectedMonth() {
   const hash = window.location.hash.replace('#', '')
@@ -82,12 +78,8 @@ export default function IncidentsPage({ monitors }: { monitors: MonitorTarget[] 
 
   return (
     <>
-      <Head>
-        <title>{pageConfig.title}</title>
-        <link rel="icon" href={pageConfig.favicon ?? '/favicon.png'} />
-      </Head>
 
-      <main className={inter.className}>
+      <main>
         <Header
           style={{
             marginBottom: '40px',
@@ -131,14 +123,4 @@ export default function IncidentsPage({ monitors }: { monitors: MonitorTarget[] 
       </main>
     </>
   )
-}
-
-export async function getServerSideProps() {
-  const { workerConfig } = await import('@/uptime.config')
-  // Only present these values to client
-  const monitors: MonitorTarget[] = workerConfig.monitors.map((monitor) => ({
-    id: monitor.id,
-    name: monitor.name,
-  })) as MonitorTarget[]
-  return { props: { monitors } }
 }

@@ -1,4 +1,4 @@
-import { Env } from '.'
+import type { Env } from '.'
 import {
   IncidentRecord,
   LatencyRecord,
@@ -6,17 +6,20 @@ import {
   MonitorStateCompacted,
 } from '../../types/config'
 
-export async function getFromStore(env: Env, key: string): Promise<string | null> {
+function hex2Uint8Arr(hex: string) {
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return bytes
+}
+
+function toHex(buffer: ArrayBuffer) {
+  return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export async function getFromStore(env: Pick<Env, 'UPTIMEFLARE_D1'>, key: string): Promise<string | null> {
   const stmt = env.UPTIMEFLARE_D1.prepare('SELECT value FROM uptimeflare WHERE key = ?')
   const result = await stmt.bind(key).first<{ value: string }>()
   return result?.value || null
-}
-
-export async function setToStore(env: Env, key: string, value: string): Promise<void> {
-  const stmt = env.UPTIMEFLARE_D1.prepare(
-    'INSERT INTO uptimeflare (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;'
-  )
-  await stmt.bind(key, value).run()
 }
 
 export class CompactedMonitorStateWrapper {
@@ -49,21 +52,6 @@ export class CompactedMonitorStateWrapper {
       overallDown: this.data.overallDown,
       incident: {},
       latency: {},
-    }
-
-    const hex2Uint8Arr = (hex: string): Uint8Array => {
-      // @ts-expect-error This method is not available in Node.js 22.x, but available in Cloudflare Workers and new browsers
-      if (Uint8Array.fromHex) {
-        // @ts-expect-error
-        return Uint8Array.fromHex(hex)
-      } else {
-        console.warn('Uint8Array.fromHex is not available, using parseInt as fallback. Consider upgrading your browser.')
-        const ret = new Uint8Array(hex.length / 2)
-        for (let i = 0; i < hex.length; i += 2) {
-          ret[i / 2] = parseInt(hex.slice(i, i + 2), 16)
-        }
-        return ret
-      }
     }
 
     Object.keys(this.data.incident).forEach((monitorId) => {
@@ -198,10 +186,8 @@ export class CompactedMonitorStateWrapper {
       latencies = this.data.latency[monitorId]
     }
 
-    // @ts-expect-error
-    latencies.time += new Uint8Array(new Uint32Array([record.time]).buffer).toHex()
-    // @ts-expect-error
-    latencies.ping += new Uint8Array(new Uint16Array([record.ping]).buffer).toHex()
+    latencies.time += toHex(new Uint32Array([record.time]).buffer)
+    latencies.ping += toHex(new Uint16Array([record.ping]).buffer)
 
     if (latencies.loc.v[latencies.loc.v.length - 1] !== record.loc) {
       latencies.loc.c.push(1)
@@ -215,10 +201,8 @@ export class CompactedMonitorStateWrapper {
     let latencies = this.data.latency[monitorId]
 
     return {
-      // @ts-expect-error
-      time: new Uint32Array(Uint8Array.fromHex(latencies.time.slice(0, 8)).buffer)[0],
-      // @ts-expect-error
-      ping: new Uint16Array(Uint8Array.fromHex(latencies.ping.slice(0, 4)).buffer)[0],
+      time: new Uint32Array(hex2Uint8Arr(latencies.time.slice(0, 8)).buffer)[0],
+      ping: new Uint16Array(hex2Uint8Arr(latencies.ping.slice(0, 4)).buffer)[0],
       loc: latencies.loc.v[0],
     }
   }
@@ -227,10 +211,8 @@ export class CompactedMonitorStateWrapper {
     let latencies = this.data.latency[monitorId]
 
     return {
-      // @ts-expect-error
-      time: new Uint32Array(Uint8Array.fromHex(latencies.time.slice(-8)).buffer)[0],
-      // @ts-expect-error
-      ping: new Uint16Array(Uint8Array.fromHex(latencies.ping.slice(-4)).buffer)[0],
+      time: new Uint32Array(hex2Uint8Arr(latencies.time.slice(-8)).buffer)[0],
+      ping: new Uint16Array(hex2Uint8Arr(latencies.ping.slice(-4)).buffer)[0],
       loc: latencies.loc.v[latencies.loc.v.length - 1],
     }
   }

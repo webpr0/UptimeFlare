@@ -1,279 +1,141 @@
-import { DurableObject } from 'cloudflare:workers'
-import { MonitorTarget } from '../../types/config'
-import { workerConfig } from '../../uptime.config'
-import { doMonitor, getStatus } from './monitor'
-import { formatAndNotify, getWorkerLocation } from './util'
-import { CompactedMonitorStateWrapper, getFromStore, setToStore } from './store'
 import pLimit from 'p-limit'
+import { workerConfig } from '../../uptime.config'
+import { getStatus } from './monitor'
+import { deliver } from './util'
+import { CompactedMonitorStateWrapper, getFromStore } from './store'
 
 export interface Env {
-  REMOTE_CHECKER_DO: DurableObjectNamespace<RemoteChecker>
   UPTIMEFLARE_D1: D1Database
+  TELEGRAM_BOT_TOKEN: string
+  TELEGRAM_CHAT_ID: string
 }
 
-const Worker = {
-  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    const workerLocation = (await getWorkerLocation()) || 'ERROR'
-    console.log(`Running scheduled event on ${workerLocation}...`)
-
-    // Create a wrapped MonitorState from stored compacted state
+async function record(tick: number, env: Env) {
+  const db = env.UPTIMEFLARE_D1
+  const limit = pLimit(4)
+  const samples = await Promise.all(
+    workerConfig.monitors.map((m) =>
+      limit(async () => ({
+        monitor: m,
+        status: await getStatus(m),
+      }))
+    )
+  )
+  // A newer tick can win while these checks are in flight. Rebase on its state.
+  for (;;) {
+    const previous = await db
+      .prepare('SELECT tick FROM checkpoint WHERE id=1')
+      .first<number>('tick')
+    if (previous === null) throw new Error('Missing checkpoint')
+    if (previous >= tick) return
     const state = new CompactedMonitorStateWrapper(await getFromStore(env, 'state'))
-    state.data.overallDown = 0
+    const token = crypto.randomUUID()
+    const batch = [
+      db
+        .prepare('UPDATE checkpoint SET tick=?, token=? WHERE id=1 AND tick=?')
+        .bind(tick, token, previous),
+    ]
     state.data.overallUp = 0
-
-    let statusChanged = false
-    const currentTimeSecond = Math.round(Date.now() / 1000)
-
-    // Parallel check multiple monitors
-    // Max concurrent connection is 6 limited by Cloudflare Workers, we use 5 here to be safe
-    type CheckResult = { id: string; location: string; status: { ping: number; up: boolean; err: string } }
-    let checkQueue: Promise<CheckResult>[] = []
-    let checkResult: Record<string, CheckResult> = {};
-    const limit = pLimit(5);
-    for (const monitor of workerConfig.monitors) {
-      checkQueue.push(limit(() => doMonitor(monitor, workerLocation, env)))
-    }
-    for (const result of await Promise.all(checkQueue)) {
-      checkResult[result.id] = result
-    }
-
-    // Update each monitor's state based on check results
-    for (const monitor of workerConfig.monitors) {
-      console.log(`Processing monitor result: ${monitor.name} (${monitor.id})`)
-
-      let monitorStatusChanged = false
-      const { location: checkLocation, status } = checkResult[monitor.id]
-
-      // Update counters
-      status.up ? state.data.overallUp++ : state.data.overallDown++
-
-      // Update incidents
-      // Create a dummy incident to store the start time of the monitoring and simplify logic
-      if (state.incidentLen(monitor.id) === 0) {
-        state.appendIncident(monitor.id, {
-          start: [currentTimeSecond],
-          end: currentTimeSecond,
-          error: ['dummy'],
-        })
+    state.data.overallDown = 0
+    for (const { monitor, status } of samples) {
+      const id = monitor.id
+      if (!state.incidentLen(id)) {
+        state.appendIncident(id, { start: [tick], end: tick, error: ['dummy'] })
       }
-
-      // Then lastIncident here must not be null
-      let lastIncident = state.getIncident(monitor.id, state.incidentLen(monitor.id) - 1)
-
+      const last = state.incidentLen(id) - 1
+      let incident = state.getIncident(id, last)
+      const open = incident.end === null
+      const reasonChanged = open && incident.error.at(-1) !== status.err
+      let kind = ''
       if (status.up) {
-        // Current status is up
-        // close existing incident if any
-        if (lastIncident.end === null) {
-          lastIncident.end = currentTimeSecond
-          // write back the modified last incident
-          state.setIncident(monitor.id, state.incidentLen(monitor.id) - 1, lastIncident)
-
-          monitorStatusChanged = true
-          try {
-            if (
-              // grace period not set OR ...
-              workerConfig.notification?.gracePeriod === undefined ||
-              // only when we have sent a notification for DOWN status, we will send a notification for UP status (within 30 seconds of possible drift)
-              currentTimeSecond - lastIncident.start[0] >=
-                (workerConfig.notification.gracePeriod + 1) * 60 - 30
-            ) {
-              await formatAndNotify(monitor, true, lastIncident.start[0], currentTimeSecond, 'OK')
-            } else {
-              console.log(
-                `grace period (${workerConfig.notification?.gracePeriod}m) not met, skipping webhook UP notification for ${monitor.name}`
-              )
-            }
-
-            console.log('Calling config onStatusChange callback...')
-            await workerConfig.callbacks?.onStatusChange?.(
-              env,
-              monitor,
-              true,
-              lastIncident.start[0],
-              currentTimeSecond,
-              'OK'
-            )
-          } catch (e) {
-            console.log('Error calling callback: ')
-            console.log(e)
-          }
+        state.data.overallUp++
+        if (open) {
+          incident.end = tick
+          state.setIncident(id, last, incident)
+          kind = 'UP'
         }
       } else {
-        // Current status is down
-        // open new incident if not already open
-        if (lastIncident.end !== null) {
-          state.appendIncident(monitor.id, {
-            start: [currentTimeSecond],
-            end: null,
-            error: [status.err],
-          })
-          monitorStatusChanged = true
-        } else if (lastIncident.end === null && lastIncident.error.slice(-1)[0] !== status.err) {
-          // append if the error message changes
-          lastIncident.start.push(currentTimeSecond)
-          lastIncident.error.push(status.err)
-
-          // write back the modified last incident
-          state.setIncident(monitor.id, state.incidentLen(monitor.id) - 1, lastIncident)
-          monitorStatusChanged = true
+        state.data.overallDown++
+        if (!open) {
+          incident = { start: [tick], end: null, error: [status.err] }
+          state.appendIncident(id, incident)
+        } else if (reasonChanged) {
+          incident.error.push(status.err)
+          incident.start.push(tick)
+          state.setIncident(id, last, incident)
         }
-
-        const currentIncident = state.getIncident(monitor.id, state.incidentLen(monitor.id) - 1)
-        try {
-          if (
-            // monitor status changed AND...
-            (monitorStatusChanged &&
-              // grace period not set OR ...
-              (workerConfig.notification?.gracePeriod === undefined ||
-                // have sent a notification for DOWN status
-                currentTimeSecond - currentIncident.start[0] >=
-                  (workerConfig.notification.gracePeriod + 1) * 60 - 30)) ||
-            // grace period is set AND...
-            (workerConfig.notification?.gracePeriod !== undefined &&
-              // grace period is met
-              currentTimeSecond - currentIncident.start[0] >=
-                workerConfig.notification.gracePeriod * 60 - 30 &&
-              currentTimeSecond - currentIncident.start[0] <
-                workerConfig.notification.gracePeriod * 60 + 30)
-          ) {
-            if (
-              currentIncident.start[0] !== currentTimeSecond &&
-              workerConfig.notification?.skipErrorChangeNotification
-            ) {
-              console.log(
-                'Skipping notification for following error reason change due to user config'
-              )
-            } else {
-              await formatAndNotify(
-                monitor,
-                false,
-                currentIncident.start[0],
-                currentTimeSecond,
-                status.err
-              )
-            }
-          } else {
-            console.log(
-              `Grace period (${workerConfig.notification
-                ?.gracePeriod}m) not met or no change (currently down for ${
-                currentTimeSecond - currentIncident.start[0]
-              }s, changed ${monitorStatusChanged}), skipping webhook DOWN notification for ${
-                monitor.name
-              }`
+        if (tick - incident.start[0] >= (workerConfig.notification?.gracePeriod ?? 0) * 60)
+          kind = 'DOWN'
+      }
+      if (kind) {
+        const start = incident.start[0]
+        const message =
+          monitor.name +
+          ' ' +
+          kind +
+          ' · ' +
+          new Date(tick * 1000).toISOString() +
+          (status.up ? ' · ' + Math.round((tick - start) / 60) + ' min' : ' · ' + status.err)
+        batch.push(
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO outbox(monitor,start,kind,message)
+          SELECT ?,?,CASE WHEN ? AND EXISTS(SELECT 1 FROM outbox WHERE monitor=? AND start=? AND kind='DOWN')
+              THEN ? ELSE ? END,? WHERE EXISTS(SELECT 1 FROM checkpoint WHERE token=?)
+          AND (?='DOWN' OR EXISTS(SELECT 1 FROM outbox WHERE monitor=? AND start=? AND kind='DOWN'))`
             )
-          }
-
-          if (monitorStatusChanged) {
-            console.log('Calling config onStatusChange callback...')
-            await workerConfig.callbacks?.onStatusChange?.(
-              env,
-              monitor,
-              false,
-              currentIncident.start[0],
-              currentTimeSecond,
-              status.err
+            .bind(
+              id,
+              start,
+              Number(
+                kind === 'DOWN' &&
+                  reasonChanged &&
+                  !workerConfig.notification?.skipErrorChangeNotification
+              ),
+              id,
+              start,
+              'CHANGE:' + tick,
+              kind,
+              message,
+              token,
+              kind,
+              id,
+              start
             )
-          }
-        } catch (e) {
-          console.log('Error calling callback: ')
-          console.log(e)
-        }
-
-        try {
-          console.log('Calling config onIncident callback...')
-          await workerConfig.callbacks?.onIncident?.(
-            env,
-            monitor,
-            currentIncident.start[0],
-            currentTimeSecond,
-            status.err
-          )
-        } catch (e) {
-          console.log('Error calling callback: ')
-          console.log(e)
-        }
+        )
       }
-
-      // append to latency data
-      state.appendLatency(monitor.id, {
-        loc: checkLocation,
-        ping: status.ping,
-        time: currentTimeSecond,
-      })
-
-      // discard old data
-      while (state.getFirstLatency(monitor.id).time < currentTimeSecond - 12 * 60 * 60) {
-        state.unshiftLatency(monitor.id)
+      state.appendLatency(id, { loc: 'local', ping: status.ping, time: tick })
+      while (state.getFirstLatency(id).time < tick - 43200) state.unshiftLatency(id)
+      let trimmed = false
+      while (state.incidentLen(id) > 1) {
+        const first = state.getIncident(id, 0)
+        if (!first.end || first.end >= tick - 90 * 86400) break
+        trimmed = true
+        state.shiftIncident(id)
       }
-
-      // discard old incidents
-      while (
-        state.incidentLen(monitor.id) > 0 &&
-        state.getIncident(monitor.id, 0).end &&
-        state.getIncident(monitor.id, 0).end! < currentTimeSecond - 90 * 24 * 60 * 60
-      ) {
-        state.shiftIncident(monitor.id)
+      const first = state.getIncident(id, 0)
+      const cutoff = tick - 90 * 86400
+      if (first.start[0] > cutoff && first.error[0] !== 'dummy' && trimmed) {
+        state.unshiftIncident(id, { start: [cutoff], end: cutoff, error: ['dummy'] })
       }
-
-      if (
-        state.incidentLen(monitor.id) === 0 ||
-        (state.getIncident(monitor.id, 0).start[0] > currentTimeSecond - 90 * 24 * 60 * 60 &&
-          state.getIncident(monitor.id, 0).error[0] != 'dummy')
-      ) {
-        // put the dummy incident back
-        state.unshiftIncident(monitor.id, {
-          start: [currentTimeSecond - 90 * 24 * 60 * 60],
-          end: currentTimeSecond - 90 * 24 * 60 * 60,
-          error: ['dummy'],
-        })
-      }
-
-      statusChanged ||= monitorStatusChanged
     }
-
-    console.log(
-      `statusChanged: ${statusChanged}, lastUpdate: ${state.data.lastUpdate}, currentTime: ${currentTimeSecond}`
+    state.data.lastUpdate = tick
+    batch.push(
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO uptimeflare(key,value)
+      SELECT 'state',? WHERE EXISTS(SELECT 1 FROM checkpoint WHERE token=?)`
+        )
+        .bind(state.getCompactedStateStr(), token)
     )
-    // Update state
-    // Allow for a cooldown period before writing to storage
-    if (
-      statusChanged ||
-      currentTimeSecond - state.data.lastUpdate >=
-        (workerConfig.kvWriteCooldownMinutes ?? 3) * 60 - 10 // Allow for 10 seconds of clock drift
-    ) {
-      console.log('Updating state...')
-      state.data.lastUpdate = currentTimeSecond
-      await setToStore(env, 'state', state.getCompactedStateStr())
-    } else {
-      console.log('Skipping state update due to cooldown period.')
-    }
-  },
+    const result = await db.batch(batch)
+    if (result[0].meta.changes) return
+  }
 }
 
-export default Worker
-
-export class RemoteChecker extends DurableObject {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env)
-  }
-
-  async getLocationAndStatus(
-    monitor: MonitorTarget
-  ): Promise<{ location: string; status: { ping: number; up: boolean; err: string } }> {
-    const colo = (await getWorkerLocation()) as string
-    console.log(`Running remote checker (DurableObject) at ${colo}...`)
-    const status = await getStatus(monitor)
-    return {
-      location: colo,
-      status: status,
-    }
-  }
-
-  async kill() {
-    // Throwing an error in `blockConcurrencyWhile` will terminate the Durable Object instance
-    // https://developers.cloudflare.com/durable-objects/api/state/#blockconcurrencywhile
-    this.ctx.blockConcurrencyWhile(async () => {
-      throw 'killed'
-    })
-  }
+export default {
+  async scheduled(event: ScheduledEvent, env: Env) {
+    await record(Math.floor(event.scheduledTime / 1000), env)
+    await deliver(env)
+  },
 }

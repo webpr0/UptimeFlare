@@ -1,7 +1,5 @@
-import { NextRequest } from 'next/server'
+import type { Env } from '../../worker/src'
 import { CompactedMonitorStateWrapper, getFromStore } from '@/worker/src/store'
-
-export const runtime = 'edge'
 
 type BadgePayload = {
   schemaVersion: 1
@@ -26,7 +24,7 @@ function errorBadge(label: string, message: string): BadgePayload {
   }
 }
 
-export default async function handler(req: NextRequest): Promise<Response> {
+export default async function handler(req: Request, env: Pick<Env, 'UPTIMEFLARE_D1'>): Promise<Response> {
   try {
     const url = new URL(req.url)
 
@@ -45,9 +43,7 @@ export default async function handler(req: NextRequest): Promise<Response> {
       })
     }
 
-    const compactedState = new CompactedMonitorStateWrapper(
-      await getFromStore(process.env as any, 'state')
-    )
+    const compactedState = new CompactedMonitorStateWrapper(await getFromStore(env, 'state'))
 
     const lastIncident = compactedState.getIncident(
       monitorId,
@@ -66,7 +62,6 @@ export default async function handler(req: NextRequest): Promise<Response> {
       headers: jsonHeaders,
     })
   } catch (err) {
-    console.error('Error rendering badge API:', err)
     return new Response(JSON.stringify(errorBadge('status', 'error')), {
       headers: jsonHeaders,
       status: 500,

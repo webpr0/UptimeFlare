@@ -1,7 +1,7 @@
 import { MonitorState, MonitorTarget } from '@/types/config'
 import { Accordion, Card, Center, Text } from '@mantine/core'
 import MonitorDetail from './MonitorDetail'
-import { pageConfig } from '@/uptime.config'
+import { pageConfig } from '@/panel.config'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 

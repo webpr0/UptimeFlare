@@ -1,8 +1,6 @@
-import Head from 'next/head'
 
-import { Inter } from 'next/font/google'
 import { MonitorTarget } from '@/types/config'
-import { maintenances, pageConfig } from '@/uptime.config'
+import { maintenances, pageConfig } from '@/panel.config'
 import OverallStatus from '@/components/OverallStatus'
 import Header from '@/components/Header'
 import MonitorList from '@/components/MonitorList'
@@ -10,10 +8,8 @@ import { Center, Text } from '@mantine/core'
 import MonitorDetail from '@/components/MonitorDetail'
 import Footer from '@/components/Footer'
 import { useTranslation } from 'react-i18next'
-import { CompactedMonitorStateWrapper, getFromStore } from '@/worker/src/store'
+import { CompactedMonitorStateWrapper } from '@/worker/src/store'
 
-export const runtime = 'experimental-edge'
-const inter = Inter({ subsets: ['latin'] })
 
 export default function Home({
   compactedStateStr,
@@ -43,12 +39,8 @@ export default function Home({
 
   return (
     <>
-      <Head>
-        <title>{pageConfig.title}</title>
-        <link rel="icon" href={pageConfig.favicon ?? '/favicon.png'} />
-      </Head>
 
-      <main className={inter.className}>
+      <main>
         <Header />
 
         {state.lastUpdate === 0 ? (
@@ -66,26 +58,4 @@ export default function Home({
       </main>
     </>
   )
-}
-
-export async function getServerSideProps() {
-  const { workerConfig } = await import('@/uptime.config')
-  // Read state as string from storage, to avoid hitting server-side cpu time limit
-  const compactedStateStr = await getFromStore(process.env as any, 'state')
-
-  // Only present these values to client
-  const monitors = workerConfig.monitors.map((monitor) => {
-    return {
-      id: monitor.id,
-      name: monitor.name,
-      // @ts-ignore
-      tooltip: monitor?.tooltip,
-      // @ts-ignore
-      statusPageLink: monitor?.statusPageLink,
-      // @ts-ignore
-      hideLatencyChart: monitor?.hideLatencyChart,
-    }
-  })
-
-  return { props: { compactedStateStr, monitors } }
 }

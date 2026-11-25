@@ -1,5 +1,5 @@
 import { Divider } from '@mantine/core'
-import { pageConfig } from '@/uptime.config'
+import { pageConfig } from '@/panel.config'
 
 export default function Footer() {
   const defaultFooter =

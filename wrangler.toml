@@ -1,8 +1,8 @@
-name = "uptimeflare"
-compatibility_date = "2025-04-02"
-compatibility_flags = [ "nodejs_compat" ]
+name = "kost-uptime-panel"
+pages_build_output_dir = "./build/pages"
+compatibility_date = "2026-11-01"
 
 [[d1_databases]]
 binding = "UPTIMEFLARE_D1"
-database_name = "uptimeflare_d1"
+database_name = "kost-uptime-state"
 database_id = "00000000-0000-0000-0000-000000000000"

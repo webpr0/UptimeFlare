@@ -1,9 +1,16 @@
-name = "uptimeflare_worker"
+name = "kost-uptime-cron"
 main = "src/index.ts"
-compatibility_date = "2025-04-02"
-compatibility_flags = [ "nodejs_compat" ]
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+
+[triggers]
+crons = ["* * * * *"]
+
+[observability]
+enabled = false
 
 [[d1_databases]]
 binding = "UPTIMEFLARE_D1"
-database_name = "uptimeflare_d1"
+database_name = "kost-uptime-state"
 database_id = "00000000-0000-0000-0000-000000000000"

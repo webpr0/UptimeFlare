@@ -1,90 +1,43 @@
-<div align="right">
-  <a title="English" href="README.md"><img src="https://img.shields.io/badge/-English-A31F34?style=for-the-badge" alt="English" /></a>
-  <a title="简体中文" href="README_zh-CN.md"><img src="https://img.shields.io/badge/-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-545759?style=for-the-badge" alt="简体中文"></a>
-</div>
+# Мониторинг сайтов Kost
 
-# ✔[UptimeFlare](https://github.com/lyc8503/UptimeFlare)
+Локальный форк UptimeFlare на базе 8035521268a54222959eaf720c82f530e755b6bb. Лицензия Apache-2.0. Проверки выполняет Worker Cron. D1 хранит состояние и очередь. Pages обслуживает закрытую панель и API.
 
-A more advanced, serverless, and free uptime monitoring & status page solution, powered by Cloudflare Workers, complete with a user-friendly interface.
+## Сборка и проверка
 
-📢 **[[SECURITY ADVISORY](https://github.com/lyc8503/UptimeFlare/security/advisories/GHSA-36q9-v7p3-vj6v) 2026/03/04]** A vulnerability (CVE-2026-29779) that could expose monitor configuration and credentials in `uptime.config.ts` to clients was fixed. Versions between 2025-09-21 (from commit `41257c6`) and 2026-03-04 are affected. **Affected users are strongly advised to upgrade to the latest version.**
+Из корня checkout, Node 24.22.3 и npm 10.9.2. Для сборки нужны оба дерева зависимостей. Секреты предоставляет среда выполнения.
 
-🎉 **[UPDATE 2026/01/03]** I have just migrated UptimeFlare from KV to D1 Database. I also updated the Terraform Cloudflare provider to v5 and improved the deployment process. The data structure has been optimized to resolve long-standing performance issues.
+```sh
+npm ci --ignore-scripts
+npm ci --prefix worker --ignore-scripts
+npm run build
+npm test
+./node_modules/.bin/tsc --noEmit
+./worker/node_modules/.bin/tsc --noEmit -p worker
+```
 
-New users can deploy directly, while existing users can have a simple auto migration process (upgrade docs below)! Feel free to open an issue if you run into any trouble deploying.
+Панель собирается в `build/pages`. Клиент использует компоненты React/Mantine из UptimeFlare. Сервер Pages проверяет Basic Auth для каждого пути. Имя пользователя — `monitor`. Тесты собирают отдельные артефакты в `build/test` и подменяют цели и Telegram.
 
-## ⭐Features
+## Конфигурация пилота
 
-- Open-source, easy to deploy (in under 10 minutes, no local tools required), and free
-- Monitoring capabilities
-  - Up to 50 checks at 1-minute intervals
-  - Geo-specific checks from over [310 cities](https://www.cloudflare.com/network/) worldwide
-  - Support for HTTP/HTTPS/TCP port monitoring
-  - Up to 90-day uptime history and uptime percentage tracking
-  - Customizable request methods, headers, and body for HTTP(s)
-  - Custom status code & keyword checks for HTTP(s)
-  - Downtime notification supporting [100+ notification channels](https://github.com/caronc/apprise/wiki)
-  - Customizable Webhook
-  - Multi-language support (English/Chinese)
-- Status page
-  - Interactive ping (response time) chart for all types of monitors
-  - Scheduled maintenances alerts & Incident history page
-  - Responsive UI that adapts to your system theme
-  - Customizable status page
-  - Use your own domain with CNAME
-  - Optional password authentication (private status page)
-  - JSON API for fetching realtime status data
+Укажите согласованные конечные HTTPS URL в sites.json. У каждого сайта должен быть стабильный уникальный id. Cron отправляет GET каждую минуту. По умолчанию успешны ответы 2xx. Редиректы учитываются как отдельные ответы. Для проверки ключевого слова укажите responseKeyword. Таймер охватывает и чтение тела. Источник запроса — Cloudflare, регион выбирает платформа.
 
-## 👀Demo
+Порог для DOWN — две минуты с первой ошибки. При пропущенном тике DOWN попадёт в очередь при следующем наблюдении ошибки. UP создаётся только для инцидента с зарегистрированным DOWN. Монитор сохраняет переход и запись очереди одной транзакцией D1. После отказа Telegram событие остаётся первым в очереди. Повтор учитывает retry_after. Если процесс потеряет ответ после принятия сообщения Telegram, возможен повтор. Telegram sendMessage не предоставляет ключ идемпотентности.
 
-My status page (Online demo): https://uptimeflare.pages.dev/
+## Развёртывание
 
-Some screenshots:
+1. Взять из закрытой формы временный токен одного аккаунта, ID аккаунта, токен выделенного бота, chat ID и пароль. Файл формы находится вне checkout. Сборку выполнить до загрузки доступов.
+2. Выполнить `node --env-file=../.env.deploy.local deploy/preflight.mjs`. Он сверяет имена Workers, Pages и D1 и вызывает getMe/getChat. Сопоставить полученные имена с выбором Kost. При коллизии выбрать новые имена во всех конфигурациях. Глобальное имя pages.dev окончательно подтверждает создание проекта.
+3. Создать новую D1 и новый Pages Direct Upload project. Записать UUID базы в обе конфигурации Wrangler. Применить init.sql к новой базе. Установить для Pages режим Fail closed. Задать PANEL_PASSWORD как Pages secret, проверить production и preview. До появления секрета панель отвечает 401.
+4. Загрузить build/pages через локальный Wrangler из worker/node_modules. Проверить главную, incidents, API и ресурсы на основном, deployment и branch URL для трёх вариантов авторизации. Повторить поиск фиктивных маркеров в выданных клиентских ресурсах.
+5. Первое развёртывание Worker выполнить без активного расписания. Передать TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID через stdin в Worker secrets. Проверить список привязок. Токен Cloudflare использовать только для команд развёртывания. Оставить workers_dev и preview_urls выключенными.
+6. После сверки чата включить расписание сначала для управляемой тестовой цели. Дождаться реальных DOWN и UP. Только затем включить выбранные сайты. Отозвать временный токен после проверок.
 
-![Desktop, Light theme](docs/desktop.png)
+При обновлении получить upstream в отдельную ветку. Просмотреть diff от проверенной базы, включая workflows, lockfile, секреты и пути HTTP. Повторить сборку, аудит обоих lockfile и тесты. Изменения переносить в рабочую ветку после проверки. Автоматическая синхронизация и GitHub Actions выключены.
 
-## ⚡Quickstart / 📄Documentation
+## Документация платформы
 
-Please refer to [Wiki](https://github.com/lyc8503/UptimeFlare/wiki)
-
-## 🚀Upgrade existing deployments
-
-Get the latest features right away with [simple upgrade process](https://github.com/lyc8503/UptimeFlare/wiki/Synchronize-updates-from-upstream)
-
-## ⚙️Docs for developer
-
-To contribute new features or customize your deployment furthermore, see [here](https://github.com/lyc8503/UptimeFlare/wiki/How-to-develop).
-
-## New features (TODOs)
-
-- [x] Specify region for monitors
-- [x] TCP `opened` promise
-- [x] Use apprise to support various notification channels
-- [x] ~~Telegram example~~
-- [x] ~~[Bark](https://bark.day.app) example~~
-- [x] ~~Email notification via Cloudflare Email Workers~~
-- [x] Improve docs by providing simple examples
-- [x] Notification grace period
-- [ ] SSL certificate checks
-- [x] ~~Self-host Dockerfile~~
-- [x] Incident history
-- [x] Improve `checkLocationWorkerRoute` and fix possible `proxy failed`
-- [x] Groups
-- [x] Remove old incidents
-- [x] ~~Known issue~~: `fetch` doesn't support non-standard port (resolved after CF update)
-- [x] Compatibility date update
-- [x] Scheduled Maintenance
-- [x] Add docs for dev
-- [x] Migration to Terraform Cloudflare provider version 5.x
-- [x] Cloudflare D1 database
-- [x] Scheduled maintenances (via IIFE)
-- [x] Simpler config example
-- [x] Upcoming maintenances
-- [x] Universal Webhook upgrade
-- [x] i18n...? (maybe)
-- [ ] ICMP via proxy?
-- [x] Add default UA
-- [x] Customizable footer
-- [x] New header logo
-- [x] Improve CPU time usage
-- [x] Local deployment (docs WIP)
+- [Лимиты Workers](https://developers.cloudflare.com/workers/platform/limits/)
+- [Стоимость D1](https://developers.cloudflare.com/d1/platform/pricing/)
+- [Стоимость Pages Functions](https://developers.cloudflare.com/pages/functions/pricing/)
+- [Маршруты и Fail closed](https://developers.cloudflare.com/pages/functions/routing/)
+- [Группы прав API-токена](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
