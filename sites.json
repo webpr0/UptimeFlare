@@ -1,1 +1,4 @@
-[{ "id": "pilot", "name": "Pilot", "method": "GET", "target": "https://pilot.invalid/" }]
+[
+  { "id": "endomedufa", "name": "endomedufa.ru", "method": "GET", "target": "https://endomedufa.ru/" },
+  { "id": "metallmk", "name": "metallmk.ru", "method": "GET", "target": "https://metallmk.ru/" }
+]
